@@ -195,3 +195,7 @@ var errKialiPromptClient = errString("unused")
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func (kialiPromptClient) AllowedNamespaces() []string {
+	return nil
+}

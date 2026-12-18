@@ -278,6 +278,21 @@ func (c *Core) PodsTop(ctx context.Context, options api.PodsTopOptions) (*metric
 			return nil, fmt.Errorf("failed to get metrics for pod %s/%s: %w", namespace, options.Name, err)
 		}
 		versionedMetrics.Items = []metricsv1beta1api.PodMetrics{*m}
+	} else if namespaces, restricted, nsErr := c.podsTopFanOutNamespaces(ctx, namespace); nsErr != nil {
+		return nil, nsErr
+	} else if restricted {
+		next, err := FanOutList(ctx, namespaces, options.ListOptions, func(ctx context.Context, ns string, o metav1.ListOptions) (int, string, error) {
+			page, err := c.MetricsV1beta1Client().PodMetricses(ns).List(ctx, o)
+			if err != nil {
+				return 0, "", err
+			}
+			versionedMetrics.Items = append(versionedMetrics.Items, page.Items...)
+			return len(page.Items), page.Continue, nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to list pod metrics in allowed namespaces: %w", err)
+		}
+		versionedMetrics.Continue = next
 	} else {
 		versionedMetrics, err = c.MetricsV1beta1Client().PodMetricses(namespace).List(ctx, options.ListOptions)
 		if err != nil {
@@ -420,4 +435,13 @@ func (o *execOutput) finish(err error) (string, string, error) {
 		return "", "", err
 	}
 	return o.stdout.String(), o.stderr.String(), nil
+}
+
+// podsTopFanOutNamespaces returns the namespaces to fan a cluster-wide pod
+// metrics list out to when allowed_namespaces is set.
+func (c *Core) podsTopFanOutNamespaces(ctx context.Context, namespace string) ([]string, bool, error) {
+	if namespace != "" {
+		return nil, false, nil
+	}
+	return c.AllowedNamespaceNames(ctx)
 }

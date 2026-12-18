@@ -34,6 +34,7 @@ For release-to-release migrations, see [Configuration Changes](configuration-cha
   - [Target Compatibility](#target-compatibility)
   - [Tool Overrides](#tool-overrides)
   - [Denied Resources](#denied-resources)
+  - [Allowed Namespaces](#allowed-namespaces)
   - [Server Instructions](#server-instructions)
   - [Prompts](#prompts)
   - [OAuth and Authorization](#oauth-and-authorization)
@@ -611,10 +612,11 @@ Kubernetes RBAC on the identity this server authenticates as is the access contr
 
 Non-Kubernetes backends enforce their own checks on the credential this server presents. Kiali, NetObserv, Prometheus, Loki, and Tempo receive a bearer token: the client token in passthrough mode, after token exchange when configured, otherwise the kubeconfig or in-cluster ServiceAccount token. The backend decides whether that token is allowed. Helm registry fetches use registry credentials.
 
-`read_only`, `disable_destructive`, `toolsets`, `enabled_tools`, `disabled_tools`, `denied_resources`, `confirmation_rules`, `confirmation_fallback`, and the RBAC pre-check inside `validation_enabled` are best-effort guardrails. They narrow what an MCP client is offered or reject some calls before they are sent. They do not change the cluster permissions of the identity the server authenticates as.
+`read_only`, `disable_destructive`, `toolsets`, `enabled_tools`, `disabled_tools`, `denied_resources`, `allowed_namespaces`, `confirmation_rules`, `confirmation_fallback`, and the RBAC pre-check inside `validation_enabled` are best-effort guardrails. They narrow what an MCP client is offered or reject some calls before they are sent. They do not change the cluster permissions of the identity the server authenticates as.
 
 - **Tool hiding.** `read_only`, `disable_destructive`, `toolsets`, `enabled_tools`, and `disabled_tools` unregister tools. A hidden tool cannot be called. `read_only` keeps tools annotated `readOnlyHint=true`, which can still read any object that identity can get, including Secrets. `disable_destructive` unregisters tools annotated `destructiveHint=true`.
 - **Request denial.** `denied_resources` rejects matching group/version/kind calls on the Kubernetes client and omits those kinds from discovery. A match is by kind and API version. Verb, namespace, and name are ignored. An empty `kind` matches every kind in that group and version. Calls made with another HTTP client — Kiali, NetObserv, Prometheus, Loki, Tempo, and Helm registry fetches — do not consult this list.
+- **Namespace restriction.** `allowed_namespaces` rejects Kubernetes client calls to namespaced resources outside the listed namespace patterns, and cluster-wide lists or watches of namespaced resources. Cluster-scoped resources stay reachable. Like `denied_resources`, it applies only to the Kubernetes client, not to Kiali, NetObserv, Prometheus, Loki, Tempo, Alertmanager, or korrel8r. See [Allowed Namespaces](#allowed-namespaces).
 - **Prompts and pre-checks.** `confirmation_rules` prompt at tool invocation and on the Kubernetes client path. If the client cannot elicit a confirmation, the call proceeds unless `confirmation_fallback` is `"deny"` (the default is `"allow"`). With `validation_enabled`, the server sends a `SelfSubjectAccessReview` before the Kubernetes call. The API server still authorizes the real request. Schema validation from that flag checks the manifest.
 
 `enable_target_compatibility_tool_filters` (on by default) hides tools whose required APIs are absent. See [Target compatibility](#target-compatibility). That filter reflects which APIs the cluster advertises.
@@ -808,6 +810,32 @@ kind = "ClusterRole"
 group = "rbac.authorization.k8s.io"
 version = "v1"
 kind = "ClusterRoleBinding"
+```
+
+### Allowed Namespaces
+
+Restrict namespaced Kubernetes API calls to namespaces that match a list of glob patterns. Cluster-scoped resources such as Nodes, Namespaces, CustomResourceDefinitions, and ClusterRoles stay reachable. An empty list (the default) means no restriction.
+
+Best-effort guardrail. It does not change the cluster permissions of the identity the server authenticates as. See [Cluster authorization](#cluster-authorization).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `allowed_namespaces` | array of strings | `[]` | Namespace glob patterns using Go [`path.Match`](https://pkg.go.dev/path#Match) syntax (`*`, `?`, `[...]`). Reloadable. |
+
+When the list is set:
+
+- A call to a namespaced resource in a namespace that matches no pattern is rejected, whatever the verb or subresource (`exec`, `log`, `scale`, …).
+- A cluster-wide list or watch of a namespaced resource is rejected on the Kubernetes client. The all-namespaces tools (`pods_list`, `resources_list` and `events_list` without a namespace, `pods_top` with `all_namespaces`, `helm_list` with `all_namespaces`) instead list each matching namespace and merge the results. Their `continue` tokens span namespaces.
+- `namespaces_list` and `projects_list` return only matching namespaces. Getting, deleting, or creating a Namespace or Project object whose name matches no pattern is rejected.
+- If the kubeconfig default namespace matches no pattern and the list holds exactly one literal name, that name becomes the default namespace.
+- To expand patterns, the server lists namespaces. If the identity cannot list namespaces, only patterns without glob characters are used.
+- Tools that list across all namespaces with their own code, such as the KubeVirt `hco_status` tool and Kiali CR discovery with `**`, are rejected rather than fanned out.
+
+This top-level option is separate from `[toolset_configs.kiali] allowed_namespaces`, which only controls Kiali CR discovery.
+
+**Example:**
+```toml
+allowed_namespaces = ["default", "team-*"]
 ```
 
 ### Server Instructions

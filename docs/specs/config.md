@@ -587,6 +587,17 @@ startup.
 <td></td>
 </tr>
 <tr>
+<td>allowed_namespaces</td>
+<td>[]string</td>
+<td>empty</td>
+<td><code>allowed_namespaces</code></td>
+<td>—</td>
+<td>—</td>
+<td>yes</td>
+<td>no</td>
+<td></td>
+</tr>
+<tr>
 <td>denied_resources</td>
 <td>[]GroupVersionKind</td>
 <td>empty</td>

@@ -267,3 +267,7 @@ func (healthCoreClient) MetricsV1beta1Client() *metricsv1beta1.MetricsV1beta1Cli
 }
 
 var errHealthCoreUnused = errors.New("unused")
+
+func (healthCoreClient) AllowedNamespaces() []string {
+	return nil
+}

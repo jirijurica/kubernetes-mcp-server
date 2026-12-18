@@ -485,3 +485,7 @@ type pipelinePrefixClient struct {
 }
 
 func (c pipelinePrefixClient) DynamicClient() dynamic.Interface { return c.dyn }
+
+func (coreClient) AllowedNamespaces() []string {
+	return nil
+}

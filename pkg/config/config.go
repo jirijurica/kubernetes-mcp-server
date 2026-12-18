@@ -293,6 +293,10 @@ type Config struct {
 	ClusterAuthMode Option[string]
 	// DeniedResources are GVKs that tools must not access.
 	DeniedResources Option[[]GroupVersionKind]
+	// AllowedNamespaces are glob patterns (path.Match syntax) that restrict
+	// namespaced Kubernetes operations to matching namespaces. Cluster-scoped
+	// resources stay reachable. Empty means no restriction.
+	AllowedNamespaces Option[[]string]
 	// When true, expose only tools annotated with readOnlyHint=true.
 	ReadOnly Option[bool]
 	// When true, disable tools annotated with destructiveHint=true.
@@ -464,7 +468,9 @@ func newConfig() *Config {
 		ClusterProviderStrategy: opt("cluster_provider_strategy", "").desc("How the server finds clusters"),
 		ClusterAuthMode: opt("cluster_auth_mode", "").reload().validate(validateClusterAuthModeValue).
 			desc("How the MCP server authenticates to the cluster"),
-		DeniedResources:    opt("denied_resources", []GroupVersionKind(nil)).reload().desc("GVKs that tools must not access"),
+		DeniedResources: opt("denied_resources", []GroupVersionKind(nil)).reload().desc("GVKs that tools must not access"),
+		AllowedNamespaces: opt("allowed_namespaces", []string(nil)).reload().validate(validateAllowedNamespaces).
+			desc("Glob patterns of namespaces that namespaced Kubernetes operations are restricted to"),
 		ReadOnly:           opt("read_only", false).reload().desc("Expose only tools annotated readOnlyHint=true"),
 		DisableDestructive: opt("disable_destructive", false).reload().desc("Disable tools annotated destructiveHint=true"),
 		ValidationEnabled:  opt("validation_enabled", false).reload().desc("Enable pre-execution validation of tool calls"),

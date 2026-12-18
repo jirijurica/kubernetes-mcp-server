@@ -101,6 +101,7 @@ func newKubernetesFromLive(
 			Delegate:             original,
 			ConfigProvider:       k.Config,
 			DeniedResources:      cfg.DeniedResources.Get(),
+			AllowedNamespaces:    cfg.AllowedNamespaces.Get(),
 			RestMapperProvider:   func() meta.RESTMapper { return k.restMapper },
 			HostURL:              k.restConfig.Host,
 			DiscoveryProvider:    func() discovery.DiscoveryInterface { return k.discoveryClient },
@@ -205,10 +206,27 @@ func (k *Kubernetes) configuredNamespace() string {
 }
 
 func (k *Kubernetes) NamespaceOrDefault(namespace string) string {
-	if namespace == "" {
-		return k.configuredNamespace()
+	if namespace != "" {
+		return namespace
 	}
-	return namespace
+	configured := k.configuredNamespace()
+	patterns := k.AllowedNamespaces()
+	if !config.IsNamespaceAllowed(configured, patterns) {
+		// The kubeconfig default is outside allowed_namespaces: fall back to
+		// the only allowed namespace when the list names exactly one.
+		if literal, ok := config.LiteralAllowedNamespace(patterns); ok {
+			return literal
+		}
+	}
+	return configured
+}
+
+// AllowedNamespaces returns the allowed_namespaces patterns of the live config.
+func (k *Kubernetes) AllowedNamespaces() []string {
+	if cfg := k.Config(); cfg != nil {
+		return cfg.AllowedNamespaces.Get()
+	}
+	return nil
 }
 
 func (k *Kubernetes) ToDiscoveryClient() (discovery.CachedDiscoveryInterface, error) {

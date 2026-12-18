@@ -55,6 +55,9 @@ type KubernetesClient interface {
 	DynamicClient() dynamic.Interface
 	// MetricsV1beta1Client returns the metrics v1beta1 client
 	MetricsV1beta1Client() *metricsv1beta1.MetricsV1beta1Client
+	// AllowedNamespaces returns the allowed_namespaces glob patterns from the
+	// live configuration. Empty means namespaced operations are unrestricted.
+	AllowedNamespaces() []string
 }
 
 // IsNotFound reports Kubernetes API and cached discovery not-found errors.

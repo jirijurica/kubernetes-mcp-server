@@ -202,6 +202,58 @@ func (s *PodsTopSuite) TestPodsTopMetricsAvailable() {
 	})
 }
 
+// TestPodsTopAllowedNamespaces checks that with allowed_namespaces set, the
+// all-namespaces pods_top fans out per allowed namespace instead of using the
+// cluster-wide metrics endpoint. The mock server has no namespaces resource,
+// so the literal patterns are used as namespace names.
+func (s *PodsTopSuite) TestPodsTopAllowedNamespaces() {
+	configtest.OverlayTOML(s.T(), &s.Cfg, `
+		allowed_namespaces = [ "default", "ns-5" ]
+	`)
+	s.discoveryHandler.AddAPIResourceList(metav1.APIResourceList{
+		GroupVersion: "metrics.k8s.io/v1beta1",
+		APIResources: []metav1.APIResource{
+			{Name: "pods", Kind: "PodMetrics", Namespaced: true, Verbs: metav1.Verbs{"get", "list"}},
+		},
+	})
+	clusterWideCalled := false
+	s.mockServer.Handle(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/apis/metrics.k8s.io/v1beta1/pods":
+			clusterWideCalled = true
+			_, _ = w.Write([]byte(`{"kind":"PodMetricsList","apiVersion":"metrics.k8s.io/v1beta1","items":[]}`))
+		case "/apis/metrics.k8s.io/v1beta1/namespaces/default/pods":
+			_, _ = w.Write([]byte(`{"kind":"PodMetricsList","apiVersion":"metrics.k8s.io/v1beta1","items":[` +
+				`{"metadata":{"name":"pod-1","namespace":"default"},"containers":[{"name":"container-1","usage":{"cpu":"10m","memory":"20Mi"}}]}` +
+				`]}`))
+		case "/apis/metrics.k8s.io/v1beta1/namespaces/ns-5/pods":
+			_, _ = w.Write([]byte(`{"kind":"PodMetricsList","apiVersion":"metrics.k8s.io/v1beta1","items":[` +
+				`{"metadata":{"name":"pod-ns-5-1","namespace":"ns-5"},"containers":[{"name":"container-1","usage":{"cpu":"30m","memory":"40Mi"}}]}` +
+				`]}`))
+		}
+	}))
+	s.InitMcpClient()
+
+	result, err := s.CallTool("pods_top", map[string]interface{}{"all_namespaces": true})
+	s.Require().NoError(err)
+	textContent := result.Content[0].(*mcp.TextContent).Text
+	s.Require().Falsef(result.IsError, "call tool failed %v", textContent)
+	s.Run("returns metrics from every allowed namespace", func() {
+		s.Regexp(`default\s+pod-1\s+container-1\s+10m`, textContent)
+		s.Regexp(`ns-5\s+pod-ns-5-1\s+container-1\s+30m`, textContent)
+	})
+	s.Run("does not call the cluster-wide endpoint", func() {
+		s.False(clusterWideCalled)
+	})
+	s.Run("rejects a namespace outside the allowlist", func() {
+		denied, err := s.CallTool("pods_top", map[string]interface{}{"namespace": "ns-1"})
+		s.Require().NoError(err)
+		s.True(denied.IsError)
+		s.Contains(denied.Content[0].(*mcp.TextContent).Text, `namespace "ns-1" is not allowed`)
+	})
+}
+
 func (s *PodsTopSuite) TestPodsTopDenied() {
 	configtest.OverlayTOML(s.T(), &s.Cfg, `
 		denied_resources = [ { group = "metrics.k8s.io", version = "v1beta1" } ]

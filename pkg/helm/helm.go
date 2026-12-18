@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -89,6 +90,52 @@ func (h *Helm) List(ctx context.Context, namespace string, allNamespaces bool, l
 	if err != nil {
 		return "", err
 	} else if len(releases) == 0 {
+		return "No Helm releases found", nil
+	}
+	ret, err := yaml.Marshal(simplify(releases...))
+	if err != nil {
+		return "", err
+	}
+	out := string(ret)
+	if note := helmPageNote(limit, offset, len(releases)); note != "" {
+		if !strings.HasSuffix(out, "\n") {
+			out += "\n"
+		}
+		out += note
+	}
+	return out, nil
+}
+
+// ListInNamespaces lists releases in each of the given namespaces and merges
+// them, sorted by name then namespace. It replaces a cluster-wide list when
+// allowed_namespaces is set. limit and offset page the merged releases.
+func (h *Helm) ListInNamespaces(ctx context.Context, namespaces []string, limit, offset int) (string, error) {
+	var releases []*release.Release
+	for _, ns := range namespaces {
+		cfg, err := h.newAction(ctx, ns, false)
+		if err != nil {
+			return "", fmt.Errorf("namespace %q: %w", ns, err)
+		}
+		nsReleases, err := action.NewList(cfg).Run()
+		if err != nil {
+			return "", fmt.Errorf("namespace %q: %w", ns, err)
+		}
+		releases = append(releases, nsReleases...)
+	}
+	sort.SliceStable(releases, func(i, j int) bool {
+		if releases[i].Name != releases[j].Name {
+			return releases[i].Name < releases[j].Name
+		}
+		return releases[i].Namespace < releases[j].Namespace
+	})
+	if offset > len(releases) {
+		offset = len(releases)
+	}
+	releases = releases[offset:]
+	if limit > 0 && limit < len(releases) {
+		releases = releases[:limit]
+	}
+	if len(releases) == 0 {
 		return "No Helm releases found", nil
 	}
 	ret, err := yaml.Marshal(simplify(releases...))

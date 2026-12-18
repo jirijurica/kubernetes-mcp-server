@@ -194,3 +194,7 @@ func (staticEventDiscovery) Fresh() bool { return true }
 func (staticEventDiscovery) Invalidate() {}
 
 var errEventClientUnused = errors.New("unused")
+
+func (eventListClient) AllowedNamespaces() []string {
+	return nil
+}

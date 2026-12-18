@@ -190,7 +190,20 @@ func helmList(params api.ToolHandlerParams) (*api.ToolCallResult, error) {
 	if err != nil {
 		return api.NewToolCallResult("", err), nil
 	}
-	ret, err := client.List(params.Context, namespace, allNamespaces, limit, offset)
+	var ret string
+	if allNamespaces {
+		namespaces, restricted, nsErr := kubernetes.NewCore(params).AllowedNamespaceNames(params.Context)
+		if nsErr != nil {
+			return api.NewToolCallResult("", fmt.Errorf("failed to list helm releases: %w", nsErr)), nil
+		}
+		if restricted {
+			ret, err = client.ListInNamespaces(params.Context, namespaces, limit, offset)
+		} else {
+			ret, err = client.List(params.Context, namespace, allNamespaces, limit, offset)
+		}
+	} else {
+		ret, err = client.List(params.Context, namespace, allNamespaces, limit, offset)
+	}
 	if err != nil {
 		if kubernetes.IsResponseTooLarge(err) {
 			err = fmt.Errorf("%w; retry with a smaller limit", err)

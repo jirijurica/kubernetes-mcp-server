@@ -615,3 +615,7 @@ var _ api.PromptCallRequest = (*mockPromptCallRequest)(nil)
 
 // Ensure metav1.OwnerReference is available for owner reference tests
 var _ metav1.OwnerReference
+
+func (promptKubeClient) AllowedNamespaces() []string {
+	return nil
+}

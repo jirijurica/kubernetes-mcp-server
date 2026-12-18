@@ -210,3 +210,7 @@ func (hcoEventDiscovery) Fresh() bool { return true }
 func (hcoEventDiscovery) Invalidate() {}
 
 var errHCOClientUnused = errors.New("unused")
+
+func (hcoClient) AllowedNamespaces() []string {
+	return nil
+}

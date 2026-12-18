@@ -37,6 +37,15 @@ func (c *Core) ResourcesList(ctx context.Context, gvk *schema.GroupVersionKind, 
 	if err != nil {
 		return nil, err
 	}
+	if isNamespaced && namespace == "" {
+		namespaces, restricted, nsErr := c.AllowedNamespaceNames(ctx)
+		if nsErr != nil {
+			return nil, nsErr
+		}
+		if restricted {
+			return c.resourcesListInNamespaces(ctx, gvk, gvr, namespaces, options)
+		}
+	}
 	if isNamespaced && !c.canIUse(ctx, gvr, namespace, "list") && namespace == "" {
 		namespace = c.NamespaceOrDefault("")
 	} else if !isNamespaced {
@@ -136,6 +145,67 @@ func (c *Core) ResourcesScale(
 // It's almost identical to the dynamic.DynamicClient implementation, but it uses a specific Accept header to request the table format.
 // dynamic.DynamicClient does not provide a way to set the HTTP header (TODO: create an issue to request this feature)
 func (c *Core) resourcesListAsTable(ctx context.Context, gvk *schema.GroupVersionKind, gvr *schema.GroupVersionResource, namespace string, options api.ListOptions) (runtime.Unstructured, error) {
+	table, err := c.fetchTable(ctx, gvk, gvr, namespace, options.ListOptions)
+	if err != nil {
+		return nil, err
+	}
+	return tableToUnstructured(table)
+}
+
+// resourcesListInNamespaces lists a namespaced resource in each of the given
+// namespaces and merges the pages, used when allowed_namespaces forbids a
+// cluster-wide list.
+func (c *Core) resourcesListInNamespaces(ctx context.Context, gvk *schema.GroupVersionKind, gvr *schema.GroupVersionResource, namespaces []string, options api.ListOptions) (runtime.Unstructured, error) {
+	if options.AsTable {
+		var merged *metav1.Table
+		next, err := FanOutList(ctx, namespaces, options.ListOptions, func(ctx context.Context, ns string, o metav1.ListOptions) (int, string, error) {
+			table, err := c.fetchTable(ctx, gvk, gvr, ns, o)
+			if err != nil {
+				return 0, "", err
+			}
+			if merged == nil {
+				merged = table
+			} else {
+				merged.Rows = append(merged.Rows, table.Rows...)
+			}
+			return len(table.Rows), table.Continue, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if merged == nil {
+			merged = &metav1.Table{}
+			merged.SetGroupVersionKind(metav1.SchemeGroupVersion.WithKind("Table"))
+		}
+		merged.Continue = next
+		merged.RemainingItemCount = nil
+		return tableToUnstructured(merged)
+	}
+	merged := &unstructured.UnstructuredList{Object: map[string]interface{}{}}
+	merged.SetAPIVersion(gvr.GroupVersion().String())
+	merged.SetKind(gvk.Kind + "List")
+	next, err := FanOutList(ctx, namespaces, options.ListOptions, func(ctx context.Context, ns string, o metav1.ListOptions) (int, string, error) {
+		list, err := c.DynamicClient().Resource(*gvr).Namespace(ns).List(ctx, o)
+		if err != nil {
+			return 0, "", err
+		}
+		merged.Items = append(merged.Items, list.Items...)
+		return len(list.Items), list.GetContinue(), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	merged.SetContinue(next)
+	return merged, nil
+}
+
+func tableToUnstructured(table *metav1.Table) (runtime.Unstructured, error) {
+	unstructuredObject, err := runtime.DefaultUnstructuredConverter.ToUnstructured(table)
+	return &unstructured.Unstructured{Object: unstructuredObject}, err
+}
+
+// fetchTable lists resources in the server-side Table format.
+func (c *Core) fetchTable(ctx context.Context, gvk *schema.GroupVersionKind, gvr *schema.GroupVersionResource, namespace string, listOptions metav1.ListOptions) (*metav1.Table, error) {
 	var url []string
 	if len(gvr.Group) == 0 {
 		url = append(url, "api")
@@ -156,7 +226,7 @@ func (c *Core) resourcesListAsTable(ctx context.Context, gvk *schema.GroupVersio
 			"application/json",
 		}, ",")).
 		AbsPath(url...).
-		SpecificallyVersionedParams(&options.ListOptions, ParameterCodec, schema.GroupVersion{Version: "v1"}).
+		SpecificallyVersionedParams(&listOptions, ParameterCodec, schema.GroupVersion{Version: "v1"}).
 		Do(ctx).Into(&table)
 	if err != nil {
 		return nil, err
@@ -175,8 +245,7 @@ func (c *Core) resourcesListAsTable(ctx context.Context, gvk *schema.GroupVersio
 			gvk.Kind,
 		}, row.Cells...)
 	}
-	unstructuredObject, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&table)
-	return &unstructured.Unstructured{Object: unstructuredObject}, err
+	return &table, nil
 }
 
 func (c *Core) resourcesCreateOrUpdate(ctx context.Context, resources []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {

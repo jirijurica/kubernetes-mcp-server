@@ -26,6 +26,7 @@ import (
 type AccessControlRoundTripper struct {
 	delegate           http.RoundTripper
 	deniedResources    []config.GroupVersionKind
+	allowedNamespaces  []string
 	restMapperProvider func() meta.RESTMapper
 	rawDiscovery       *rawDiscoveryCache
 	apiPathPrefix      string
@@ -44,6 +45,7 @@ type AccessControlRoundTripper struct {
 type AccessControlRoundTripperConfig struct {
 	Delegate             http.RoundTripper
 	DeniedResources      []config.GroupVersionKind
+	AllowedNamespaces    []string
 	RestMapperProvider   func() meta.RESTMapper
 	HostURL              string
 	DiscoveryProvider    func() discovery.DiscoveryInterface
@@ -55,7 +57,7 @@ type AccessControlRoundTripperConfig struct {
 	// SchemaCache is the parsed OpenAPI model shared by clients of one manager.
 	SchemaCache *openAPISchemaCache
 	// ConfigProvider, when set, is read on every request so SIGHUP can
-	// update denied_resources, validation, and confirmation without
+	// update denied_resources, allowed_namespaces, validation, and confirmation without
 	// rebuilding Kubernetes clients. Snapshot fields are the fallback
 	// when it is nil.
 	ConfigProvider func() *config.Config
@@ -84,6 +86,7 @@ func NewAccessControlRoundTripper(ctx context.Context, cfg AccessControlRoundTri
 	rt := &AccessControlRoundTripper{
 		delegate:           cfg.Delegate,
 		deniedResources:    cfg.DeniedResources,
+		allowedNamespaces:  cfg.AllowedNamespaces,
 		restMapperProvider: cfg.RestMapperProvider,
 		rawDiscovery:       rawDisc,
 		apiPathPrefix:      apiPathPrefix,
@@ -146,6 +149,13 @@ func (rt *AccessControlRoundTripper) currentDeniedResources(cfg *config.Config) 
 	return rt.deniedResources
 }
 
+func (rt *AccessControlRoundTripper) currentAllowedNamespaces(cfg *config.Config) []string {
+	if cfg != nil {
+		return cfg.AllowedNamespaces.Get()
+	}
+	return rt.allowedNamespaces
+}
+
 func (rt *AccessControlRoundTripper) currentValidators(cfg *config.Config) []api.HTTPValidator {
 	if cfg == nil {
 		return rt.snapshotValidators
@@ -183,13 +193,28 @@ func (rt *AccessControlRoundTripper) RoundTrip(req *http.Request) (*http.Respons
 		return nil, fmt.Errorf("resource not allowed: %s", gvk.String())
 	}
 
+	namespace, resourceName := parseURLToNamespaceAndName(kubernetesPath)
+	verb := httpMethodToVerb(req.Method, kubernetesPath)
+
+	var body []byte
+	if req.Body != nil && (req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH") {
+		var readErr error
+		body, readErr = io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("failed to read request body: %w", readErr)
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
+
+	if nsErr := rt.checkNamespaceAllowed(gvr, gvk, subresource, namespace, resourceName, req.Method, body, cfg); nsErr != nil {
+		return nil, nsErr
+	}
+
 	// Skip validators for SelfSubjectAccessReview to avoid recursion from RBAC validator
 	if gvr.Group == "authorization.k8s.io" && gvr.Resource == "selfsubjectaccessreviews" {
 		return rt.delegate.RoundTrip(req)
 	}
-
-	namespace, resourceName := parseURLToNamespaceAndName(kubernetesPath)
-	verb := httpMethodToVerb(req.Method, kubernetesPath)
 
 	validationReq := &api.HTTPValidationRequest{
 		GVR:          &gvr,
@@ -199,16 +224,7 @@ func (rt *AccessControlRoundTripper) RoundTrip(req *http.Request) (*http.Respons
 		Namespace:    namespace,
 		ResourceName: resourceName,
 		Path:         kubernetesPath,
-	}
-
-	if req.Body != nil && (req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH") {
-		body, readErr := io.ReadAll(req.Body)
-		_ = req.Body.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("failed to read request body: %w", readErr)
-		}
-		req.Body = io.NopCloser(bytes.NewReader(body))
-		validationReq.Body = body
+		Body:         body,
 	}
 
 	logger := klogutil.FromContext(req.Context())
