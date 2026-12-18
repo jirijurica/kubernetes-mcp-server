@@ -208,7 +208,9 @@ func (s *HelmSuite) TestHelmList() {
 	})
 }
 
-func (s *HelmSuite) TestHelmListDenied() {
+// TestHelmWithSecretsDenied checks that denying Secrets still lets Helm keep
+// its release records in Secrets, while tools cannot read those Secrets.
+func (s *HelmSuite) TestHelmWithSecretsDenied() {
 	configtest.OverlayTOML(s.T(), &s.Cfg, `
 		denied_resources = [ { version = "v1", kind = "Secret" } ]
 	`)
@@ -227,19 +229,40 @@ func (s *HelmSuite) TestHelmListDenied() {
 	}, metav1.CreateOptions{})
 	s.Require().NoError(err)
 	s.InitMcpClient()
-	s.Run("helm_list() with deployed release (denied)", func() {
+	s.Run("helm_list() returns the Secret-stored release", func() {
 		toolResult, err := s.CallTool("helm_list", map[string]interface{}{})
-		s.Run("has error", func() {
-			s.Truef(toolResult.IsError, "call tool should fail")
-			s.Nilf(err, "call tool should not return error object")
+		s.Require().NoError(err)
+		s.Require().Falsef(toolResult.IsError, "call tool failed: %v", toolResult.Content[0].(*mcp.TextContent).Text)
+		s.Contains(toolResult.Content[0].(*mcp.TextContent).Text, "release-to-list-denied")
+	})
+	s.Run("resources_get on the release Secret is still denied", func() {
+		toolResult, err := s.CallTool("resources_get", map[string]interface{}{
+			"apiVersion": "v1", "kind": "Secret", "namespace": "default", "name": "sh.helm.release.v1.release-to-list-denied",
 		})
-		s.Run("describes denial", func() {
-			msg := toolResult.Content[0].(*mcp.TextContent).Text
-			s.Contains(msg, "resource not allowed:")
-			s.Truef(strings.HasPrefix(msg, "failed to list helm releases"), "expected descriptive error, got %v", msg)
-			expectedMessage := ": resource not allowed: /v1, Kind=Secret"
-			s.Truef(strings.HasSuffix(msg, expectedMessage), "expected descriptive error '%s', got %v", expectedMessage, msg)
+		s.Require().NoError(err)
+		s.True(toolResult.IsError)
+		s.Contains(toolResult.Content[0].(*mcp.TextContent).Text, "resource not allowed: /v1, Kind=Secret")
+	})
+	s.Run("resources_list of Helm Secrets is still denied", func() {
+		toolResult, err := s.CallTool("resources_list", map[string]interface{}{
+			"apiVersion": "v1", "kind": "Secret", "namespace": "default", "labelSelector": "owner=helm",
 		})
+		s.Require().NoError(err)
+		s.True(toolResult.IsError)
+		s.Contains(toolResult.Content[0].(*mcp.TextContent).Text, "resource not allowed: /v1, Kind=Secret")
+	})
+	s.Run("helm_install and helm_uninstall of a chart without Secrets work", func() {
+		_, file, _, _ := runtime.Caller(0)
+		chartPath := filepath.Join(filepath.Dir(file), "testdata", "helm-chart-no-op")
+		installed, err := s.CallTool("helm_install", map[string]interface{}{"chart": chartPath, "name": "no-op-with-secrets-denied"})
+		s.Require().NoError(err)
+		s.Require().Falsef(installed.IsError, "install failed: %v", installed.Content[0].(*mcp.TextContent).Text)
+		_, err = kc.CoreV1().Secrets("default").Get(s.T().Context(), "sh.helm.release.v1.no-op-with-secrets-denied.v1", metav1.GetOptions{})
+		s.NoError(err, "release record should be stored in a Secret")
+		uninstalled, err := s.CallTool("helm_uninstall", map[string]interface{}{"name": "no-op-with-secrets-denied"})
+		s.Require().NoError(err)
+		s.Falsef(uninstalled.IsError, "uninstall failed: %v", uninstalled.Content[0].(*mcp.TextContent).Text)
+		s.Contains(uninstalled.Content[0].(*mcp.TextContent).Text, "Uninstalled release no-op-with-secrets-denied")
 	})
 }
 

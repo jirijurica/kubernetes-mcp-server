@@ -175,6 +175,13 @@ func (rt *AccessControlRoundTripper) WrappedRoundTripper() http.RoundTripper {
 }
 
 func (rt *AccessControlRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	// The Helm storage marker is internal: read it and never forward it.
+	helmStorage := req.Header.Get(helmStorageHeader) != ""
+	if helmStorage {
+		req = req.Clone(req.Context())
+		req.Header.Del(helmStorageHeader)
+	}
+
 	kubernetesPath := stripAPIPathPrefix(req.URL.Path, rt.apiPathPrefix)
 	gvr, ok := parseURLToGVR(kubernetesPath)
 	// Not an API resource request, just pass through
@@ -189,10 +196,6 @@ func (rt *AccessControlRoundTripper) RoundTrip(req *http.Request) (*http.Respons
 	}
 
 	cfg := rt.liveConfig()
-	if !rt.isAllowed(gvk, cfg) {
-		return nil, fmt.Errorf("resource not allowed: %s", gvk.String())
-	}
-
 	namespace, resourceName := parseURLToNamespaceAndName(kubernetesPath)
 	verb := httpMethodToVerb(req.Method, kubernetesPath)
 
@@ -205,6 +208,14 @@ func (rt *AccessControlRoundTripper) RoundTrip(req *http.Request) (*http.Respons
 			return nil, fmt.Errorf("failed to read request body: %w", readErr)
 		}
 		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
+
+	// Helm's release storage may reach its own release Secrets even when
+	// Secrets are denied; see NewHelmStorageClientset.
+	helmReleaseSecret := helmStorage &&
+		isHelmReleaseSecretRequest(gvk, subresource, resourceName, verb, req.URL.Query().Get("labelSelector"), body)
+	if !helmReleaseSecret && !rt.isAllowed(gvk, cfg) {
+		return nil, fmt.Errorf("resource not allowed: %s", gvk.String())
 	}
 
 	if nsErr := rt.checkNamespaceAllowed(gvr, gvk, subresource, namespace, resourceName, req.Method, body, cfg); nsErr != nil {

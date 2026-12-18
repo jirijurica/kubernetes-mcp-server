@@ -7,6 +7,7 @@ import (
 	"github.com/containers/kubernetes-mcp-server/pkg/helm"
 	"github.com/containers/kubernetes-mcp-server/pkg/kubernetes"
 	"github.com/google/jsonschema-go/jsonschema"
+	k8sclient "k8s.io/client-go/kubernetes"
 	"k8s.io/utils/ptr"
 
 	"github.com/containers/kubernetes-mcp-server/pkg/api"
@@ -146,7 +147,9 @@ func newHelmClient(params api.ToolHandlerParams) (*helm.Helm, error) {
 			cfg = hc
 		}
 	}
-	return helm.NewHelm(params, cfg), nil
+	return helm.NewHelm(params, cfg).WithSecretStorageClient(func() (k8sclient.Interface, error) {
+		return kubernetes.NewHelmStorageClientset(params.RESTConfig())
+	}), nil
 }
 
 func helmInstall(params api.ToolHandlerParams) (*api.ToolCallResult, error) {

@@ -14,7 +14,10 @@ import (
 	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/registry"
 	"helm.sh/helm/v3/pkg/release"
+	"helm.sh/helm/v3/pkg/storage"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
+	k8sclient "k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/yaml"
 
 	"github.com/containers/kubernetes-mcp-server/pkg/klogutil"
@@ -28,6 +31,16 @@ type Kubernetes interface {
 type Helm struct {
 	kubernetes Kubernetes
 	config     *Config
+	// secretStorageClient, when set, builds the clientset Helm uses for its
+	// Secret release storage instead of the one from kubernetes.
+	secretStorageClient func() (k8sclient.Interface, error)
+}
+
+// WithSecretStorageClient makes Helm keep Secret-stored releases through the
+// clientset built by fn instead of the shared Kubernetes client.
+func (h *Helm) WithSecretStorageClient(fn func() (k8sclient.Interface, error)) *Helm {
+	h.secretStorageClient = fn
+	return h
 }
 
 // NewHelm creates a new Helm instance
@@ -194,11 +207,34 @@ func (h *Helm) newAction(ctx context.Context, namespace string, allNamespaces bo
 	}
 	cfg.RegistryClient = registryClient
 	logger := klogutil.FromContext(ctx)
-	return cfg, cfg.Init(h.kubernetes, applicableNamespace, storageDriver, func(format string, v ...any) {
+	debugLog := func(format string, v ...any) {
 		if logger.V(5).Enabled() {
 			logger.V(5).Info(fmt.Sprintf(format, v...))
 		}
-	})
+	}
+	if err = cfg.Init(h.kubernetes, applicableNamespace, storageDriver, debugLog); err != nil {
+		return nil, err
+	}
+	if h.secretStorageClient != nil && isSecretStorageDriver(storageDriver) {
+		clientset, err := h.secretStorageClient()
+		if err != nil {
+			return nil, fmt.Errorf("failed to create Helm release storage client: %w", err)
+		}
+		d := driver.NewSecrets(clientset.CoreV1().Secrets(applicableNamespace))
+		d.Log = debugLog
+		cfg.Releases = storage.Init(d)
+	}
+	return cfg, nil
+}
+
+// isSecretStorageDriver reports whether Helm stores releases in Secrets,
+// matching the driver names action.Configuration.Init accepts.
+func isSecretStorageDriver(name string) bool {
+	switch name {
+	case "secret", "secrets", "":
+		return true
+	}
+	return false
 }
 
 // validateChartReference blocks chart references using dangerous URL schemes.
